@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SmartRide</title>
+<style>
+:root{color-scheme:dark;--road:#20262e;--pole:#0f1318;--text:#f3f5f7;--mute:#aab4bf;--red:#ff3b30;--green:#2fd275;--sign:#ffd23f}
+body{margin:0;min-height:100vh;background:var(--road);color:var(--text);font:17px/1.5 system-ui,sans-serif;display:flex;flex-direction:column;align-items:center;gap:20px;padding:24px 16px;box-sizing:border-box;text-align:center}
+h1{margin:0;font-size:1.5rem}
+.head{background:var(--pole);padding:18px;border-radius:999px;display:grid;gap:14px}
+.lamp{width:min(34vw,150px);aspect-ratio:1;border-radius:50%;background:#2b3139}
+[data-s=RED] #top{background:var(--red);box-shadow:0 0 50px var(--red)}
+[data-s=CLEAR] #bottom{background:var(--green);box-shadow:0 0 50px var(--green)}
+#state{margin:0;font-size:2rem;font-weight:800;min-height:3rem}
+#note{margin:0;color:var(--mute);max-width:32ch}
+button{font:700 1.1rem system-ui,sans-serif;background:var(--sign);color:#14171b;border:0;border-radius:10px;padding:16px;width:min(100%,320px)}
+</style>
+</head>
+<body data-s="">
+<h1>SmartRide</h1>
+<div class="head" aria-hidden="true"><div class="lamp" id="top"></div><div class="lamp" id="bottom"></div></div>
+<p id="state" role="status">Not connected</p>
+<p id="note">Power the ESP32-CAM, then tap Connect.</p>
+<button id="btn">Connect</button>
+<script>
+const SERVICE='4fafc201-1fb5-459e-8fcc-c5c9c331914b';
+const CHAR='beb5483e-36e1-4688-b7f5-ea07361b26a8';
+const $=id=>document.getElementById(id);
+let device,audio,alarm,wanted=false;
+
+function show(s,title,note){
+  document.body.dataset.s=s;
+  $('state').textContent=title;
+  $('note').textContent=note;
+  clearInterval(alarm);
+  if(s==='RED'){beep();alarm=setInterval(beep,900);}
+}
+function beep(){
+  if(navigator.vibrate)navigator.vibrate(200);
+  if(!audio)return;
+  const o=audio.createOscillator();
+  o.frequency.value=880;o.connect(audio.destination);
+  o.start();o.stop(audio.currentTime+0.2);
+}
+function onValue(v){
+  const m=new TextDecoder().decode(v);
+  if(m==='RED')show('RED','Red signal: stop','The camera sees red.');
+  else if(m==='CLEAR')show('CLEAR','No red detected','Keep watching the road. This is not a go signal.');
+  else show('','Connected','Waiting for the first detection.');
+}
+async function link(){
+  show('','Connecting…','Keep the phone near the ESP32-CAM.');
+  const server=await device.gatt.connect();
+  const c=await (await server.getPrimaryService(SERVICE)).getCharacteristic(CHAR);
+  c.oncharacteristicvaluechanged=e=>onValue(e.target.value);
+  await c.startNotifications();
+  onValue(await c.readValue());
+  $('btn').textContent='Disconnect';
+}
+async function lost(){
+  if(!wanted){show('','Not connected','Tap Connect to start again.');return;}
+  for(let i=0;i<5&&wanted;i++){
+    await new Promise(r=>setTimeout(r,2000));
+    if(!wanted)return;
+    try{await link();return;}catch(e){show('','Reconnecting…','Check that the ESP32-CAM has power.');}
+  }
+  if(wanted)stop('Connection lost','Check the power, then tap Connect.');
+}
+function stop(title,note){
+  wanted=false;
+  if(device&&device.gatt.connected)device.gatt.disconnect();
+  $('btn').textContent='Connect';
+  show('',title,note);
+}
+$('btn').onclick=async()=>{
+  if(wanted){stop('Not connected','Tap Connect to start again.');return;}
+  if(!navigator.bluetooth){
+    show('','Bluetooth unavailable','On Android use Chrome over https. On iPhone use the Bluefy browser.');return;
+  }
+  audio=audio||new (window.AudioContext||window.webkitAudioContext)();
+  audio.resume();
+  try{
+    device=await navigator.bluetooth.requestDevice({filters:[{services:[SERVICE]}]});
+    device.ongattserverdisconnected=lost;
+    wanted=true;
+    $('btn').textContent='Disconnect';
+    await link();
+  }catch(e){stop('Not connected','Could not connect: '+e.message);}
+};
+</script>
+</body>
+</html>
